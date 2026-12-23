@@ -1,9 +1,15 @@
 {
   "name": "pi-unified-render",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Interactive Pi code cards, local file links, image previews and clipboard attachments.",
-  "keywords": ["pi-package", "pi-extension", "pi-unified", "unified", "sixel", "clipboard"],
+  "keywords": [
+    "pi-package", "pi-extension", "pi-coding-agent", "pi-unified", "unified",
+    "markdown", "code-block", "syntax-highlighting", "copy-code",
+    "clipboard", "screenshot", "image-paste", "attachments", "image-preview", "terminal-image",
+    "file-links", "clickable-paths", "open-file",
+    "tui", "windows-terminal", "sixel", "i18n"
+  ],
   "author": "Maklith",
   "repository": { "type": "git", "url": "git+https://github.com/Maklith/pi-unified-render.git" },
   "homepage": "https://github.com/Maklith/pi-unified-render#readme",
@@ -13,6 +19,6 @@
   "engines": { "node": ">=22.19.0" },
   "pi": { "extensions": ["./index.ts"] },
   "scripts": { "test": "node --test test/*.test.mjs" },
-  "dependencies": { "sharp": "0.34.5" },
+  "dependencies": { "sharp": "0.35.6" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" }
 }

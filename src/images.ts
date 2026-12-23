@@ -40,7 +40,7 @@ async function normalizeRaster(data: Buffer, ui: Settings['ui']): Promise<Buffer
 function decode(data: Buffer, ui: Settings['ui']) {
   // Only raster formats. In particular, never load SVG external resources.
   if (!/^(?:89504e470d0a1a0a|ffd8ff|47494638|52494646|49492a00|4d4d002a|000000..66747970)/.test(data.subarray(0, 8).toString('hex'))) throw Error(ui.unsupported);
-  const sharp: typeof import('sharp') = requireLocal('sharp');
+  const sharp: typeof import('sharp', { with: { 'resolution-mode': 'require' } }) = requireLocal('sharp');
   return sharp(data, { limitInputPixels: maxPixels, pages: 1, failOn: 'error' }).rotate();
 }
 export async function attachment(bytes: Buffer, ui = systemMessages): Promise<Attachment> {
