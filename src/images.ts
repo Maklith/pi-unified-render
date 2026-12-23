@@ -5,55 +5,56 @@ import { convertToPng, type ExtensionContext } from '@earendil-works/pi-coding-a
 import { allocateImageId, deleteKittyImage, getCapabilities, getCellDimensions, matchesKey, renderImage, truncateToWidth, visibleWidth, type OverlayHandle } from '@earendil-works/pi-tui';
 import { buttons, hitTest, type Hit } from './render.ts';
 import type { Settings } from './files.ts';
+import { systemMessages } from './i18n.ts';
 
 const requireLocal = createRequire(import.meta.url);
 const maxBytes = 24 * 1024 * 1024;
 const maxPixels = 36_000_000;
 export type Attachment = { data: string; mimeType: string; width: number; height: number; bytes: number };
-export async function loadFile(file: string) {
+export async function loadFile(file: string, ui = systemMessages) {
   const fh = await open(file, 'r');
   try {
     const stat = await fh.stat();
-    if (!stat.isFile() || stat.size > maxBytes) throw Error('仅支持 24 MiB 以内的本地图片');
+    if (!stat.isFile() || stat.size > maxBytes) throw Error(ui.localImage);
     return await fh.readFile();
   } finally { await fh.close(); }
 }
 // Pi's Windows clipboard wraps the DIB in a BMP header. The bundled sharp
 // build cannot decode BMP; bound its dimensions before invoking Pi's codec.
-async function normalizeRaster(data: Buffer): Promise<Buffer> {
-  if (!data.length || data.length > maxBytes) throw Error('图片为空或超过 24 MiB');
+async function normalizeRaster(data: Buffer, ui: Settings['ui']): Promise<Buffer> {
+  if (!data.length || data.length > maxBytes) throw Error(ui.imageSize);
   if (data[0] !== 0x42 || data[1] !== 0x4d) return data;
-  if (data.length < 26) throw Error('BMP 图片头不完整');
+  if (data.length < 26) throw Error(ui.bmpShort);
   const header = data.readUInt32LE(14);
   const offset = data.readUInt32LE(10);
   if (![12, 40, 52, 56, 108, 124].includes(header) || offset < 14 + header || offset >= data.length) {
-    throw Error('BMP 图片头无效或不受支持');
+    throw Error(ui.bmpHeader);
   }
   const width = header === 12 ? data.readUInt16LE(18) : data.readInt32LE(18);
   const height = header === 12 ? data.readUInt16LE(20) : Math.abs(data.readInt32LE(22));
-  if (width < 1 || !height || width * height > maxPixels) throw Error('BMP 尺寸无效或超过 3600 万像素');
+  if (width < 1 || !height || width * height > maxPixels) throw Error(ui.bmpSize);
   const png = await convertToPng(data.toString('base64'), 'image/bmp');
-  if (!png) throw Error('无法解码 BMP 图片，请重新截图或复制 PNG 图片');
+  if (!png) throw Error(ui.bmpDecode);
   return Buffer.from(png.data, 'base64');
 }
-function decode(data: Buffer) {
+function decode(data: Buffer, ui: Settings['ui']) {
   // Only raster formats. In particular, never load SVG external resources.
-  if (!/^(?:89504e470d0a1a0a|ffd8ff|47494638|52494646|49492a00|4d4d002a|000000..66747970)/.test(data.subarray(0, 8).toString('hex'))) throw Error('不支持此图片格式');
+  if (!/^(?:89504e470d0a1a0a|ffd8ff|47494638|52494646|49492a00|4d4d002a|000000..66747970)/.test(data.subarray(0, 8).toString('hex'))) throw Error(ui.unsupported);
   const sharp: typeof import('sharp') = requireLocal('sharp');
   return sharp(data, { limitInputPixels: maxPixels, pages: 1, failOn: 'error' }).rotate();
 }
-export async function attachment(bytes: Buffer): Promise<Attachment> {
-  const image = decode(await normalizeRaster(bytes)).resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true });
+export async function attachment(bytes: Buffer, ui = systemMessages): Promise<Attachment> {
+  const image = decode(await normalizeRaster(bytes, ui), ui).resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true });
   let out = await image.clone().png().toBuffer({ resolveWithObject: true });
   if (out.data.length > 5 * 1024 * 1024) out = await image.flatten({ background: '#fff' }).jpeg({ quality: 88 }).toBuffer({ resolveWithObject: true });
-  if (out.data.length > 6 * 1024 * 1024) throw Error('压缩后图片仍大于 6 MiB');
+  if (out.data.length > 6 * 1024 * 1024) throw Error(ui.compressedSize);
   return { data: out.data.toString('base64'), mimeType: `image/${out.info.format}`, width: out.info.width, height: out.info.height, bytes: out.data.length };
 }
 
 // Encode six vertical pixels in one character. Sharp has already quantized the
 // raster, so each band needs only the colors actually used in those six rows.
-export function sixel(rgb: Buffer, w: number, h: number) {
-  if (w * h * 3 !== rgb.length || w < 1 || h < 1) throw Error('无效的 RGB 数据');
+export function sixel(rgb: Buffer, w: number, h: number, ui = systemMessages) {
+  if (w * h * 3 !== rgb.length || w < 1 || h < 1) throw Error(ui.rgb);
   const palette = new Map<number, number>();
   let header = `\x1bP0;0;0q"1;1;${w};${h}`;
   const chunks: string[] = [];
@@ -66,7 +67,7 @@ export function sixel(rgb: Buffer, w: number, h: number) {
         let id = palette.get(color);
         if (id === undefined) {
           id = palette.size;
-          if (id > 255) throw Error('Sixel 调色板超限');
+          if (id > 255) throw Error(ui.palette);
           palette.set(color, id);
           header += `#${id};2;${pct(rgb[i])};${pct(rgb[i+1])};${pct(rgb[i+2])}`;
         }
@@ -113,9 +114,9 @@ export function protocol(mode: Settings['preview']): Protocol {
   return getCapabilities().images || (process.env.WT_SESSION && !process.env.TMUX && !process.env.SSH_CONNECTION ? 'sixel' : 'blocks');
 }
 type Frame = { lines: string[]; sequence?: string; id?: number };
-export async function frame(data: Buffer, cols: number, rows: number, kind: Protocol): Promise<Frame> {
+export async function frame(data: Buffer, cols: number, rows: number, kind: Protocol, ui = systemMessages): Promise<Frame> {
   const cell = getCellDimensions();
-  const raster = decode(data).flatten({ background: '#191c22' }).toColourspace('srgb');
+  const raster = decode(data, ui).flatten({ background: '#191c22' }).toColourspace('srgb');
   if (kind === 'blocks') {
     const scale = Math.max(1, Math.min(4, cell.heightPx / cell.widthPx));
     const meta = await raster.metadata();
@@ -128,22 +129,22 @@ export async function frame(data: Buffer, cols: number, rows: number, kind: Prot
   const image = raster.resize({ width: Math.max(1, Math.min(1024, Math.floor(cols * cell.widthPx))), height: Math.max(1, Math.min(720, Math.floor(rows * cell.heightPx))), fit: 'inside', withoutEnlargement: true });
   if (kind === 'sixel') {
     const png = await image.png({ palette: true, colours: 128, dither: 0.25, effort: 1 }).toBuffer();
-    const { data: rgb, info } = await decode(png).toColourspace('srgb').removeAlpha().raw().toBuffer({resolveWithObject: true});
-    return { lines: Array(Math.ceil(info.height / cell.heightPx)).fill(''), sequence: sixel(rgb, info.width, info.height) };
+    const { data: rgb, info } = await decode(png, ui).toColourspace('srgb').removeAlpha().raw().toBuffer({resolveWithObject: true});
+    return { lines: Array(Math.ceil(info.height / cell.heightPx)).fill(''), sequence: sixel(rgb, info.width, info.height, ui) };
   }
   const png = await image.png().toBuffer({ resolveWithObject: true });
   const id = kind === 'kitty' ? allocateImageId() : undefined;
   const placed = renderImage(png.data.toString('base64'), { widthPx: png.info.width, heightPx: png.info.height }, { maxWidthCells: cols, maxHeightCells: rows, imageId: id, moveCursor: false });
-  if (!placed) return frame(data, cols, rows, 'blocks');
+  if (!placed) return frame(data, cols, rows, 'blocks', ui);
   return { lines: Array(placed.rows).fill(''), sequence: placed.sequence, id };
 }
 
 // DCS/Sixel isn't a pi-tui line type. Reserve an opaque overlay first, then
 // paint once at its committed bounds. Never put raster bytes in the transcript.
-export async function preview(ctx: ExtensionContext, name: string, data: Buffer, mode: Settings['preview'], openOriginal?: () => Promise<void>) {
+export async function preview(ctx: ExtensionContext, name: string, data: Buffer, mode: Settings['preview'], openOriginal?: () => Promise<void>, ui = systemMessages) {
   const originalSize = data.length;
-  data = await normalizeRaster(data);
-  const meta = await decode(data).metadata();
+  data = await normalizeRaster(data, ui);
+  const meta = await decode(data, ui).metadata();
   let handle: OverlayHandle | undefined;
   let kind = protocol(mode), closed = false, redraw: (() => void) | undefined;
   let current: Frame | undefined, key = '', painted = '', message = '';
@@ -173,13 +174,13 @@ export async function preview(ctx: ExtensionContext, name: string, data: Buffer,
         const rows = Math.max(1, Math.min(42, tui.terminal.rows - 6)), cols = Math.max(1, w - 4);
         const cacheKey = `${cols}/${rows}/${kind}`;
         if (!closed && cacheKey !== key) {
-          clear(); key = cacheKey; message = '正在解码…';
-          void frame(data, cols, rows, kind).then(result => {
+          clear(); key = cacheKey; message = ui.decoding;
+          void frame(data, cols, rows, kind, ui).then(result => {
             if (!closed && key === cacheKey) { current = result; tui.requestRender(); }
           }).catch(err => {
             if (closed || key !== cacheKey) return;
             if (kind !== 'blocks') { kind = 'blocks'; key = ''; }
-            else message = `无法预览：${String(err)}`;
+            else message = ui.previewError(String(err));
             tui.requestRender();
           });
         }
@@ -194,7 +195,7 @@ export async function preview(ctx: ExtensionContext, name: string, data: Buffer,
           tui.terminal.write(`\x1b7\x1b[${b.row+2};${b.col+3}H${frameNow.sequence}\x1b8`);
         });
         hits.length = 0;
-        const actions = [ ...(openOriginal ? [{ label: '原图 O', run: () => close(true) }] : []), { label: '切换 B', run: toggle }, { label: '关闭 Esc', run: () => close() } ];
+        const actions = [ ...(openOriginal ? [{ label: ui.openOriginal, run: () => close(true) }] : []), { label: ui.toggle, run: toggle }, { label: ui.close, run: () => close() } ];
         const body = current?.lines ?? [message];
         const lines = [theme.fg('accent', `  ${title}`), ...body.map(row => '  ' + row), buttons(hits, body.length + 1, w, `  ${kind}`, actions, theme)];
         return lines.map(line => {

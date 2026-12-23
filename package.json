@@ -9,7 +9,7 @@
   "homepage": "https://github.com/Maklith/pi-unified-render#readme",
   "bugs": { "url": "https://github.com/Maklith/pi-unified-render/issues" },
   "publishConfig": { "access": "public" },
-  "files": ["index.ts", "src/", "README.md"],
+  "files": ["index.ts", "src/", "README.md", "README.zh-CN.md"],
   "engines": { "node": ">=22.19.0" },
   "pi": { "extensions": ["./index.ts"] },
   "scripts": { "test": "node --test test/*.test.mjs" },

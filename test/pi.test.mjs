@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { join, resolve, sep } from 'node:path';
-import { mkdtempSync, rmdirSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { messages } from '../src/i18n.ts';
 import { openByExtension } from '../src/windows.ts';
 import { tmpdir } from 'node:os';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -21,6 +22,17 @@ const { loadExtensions } = await fromSDK('core/extensions/loader.js');
 const themes = await fromSDK('modes/interactive/theme/theme.js');
 themes.initTheme('dark');
 const { theme } = themes;
+// Keep locale-sensitive assertions independent of the developer's agent settings.
+const originalDir = process.env.PI_CODING_AGENT_DIR;
+const dir = mkdtempSync(join(tmpdir(), 'pur-lang-'));
+const configure = language => writeFileSync(join(dir, 'pi-unified-render.json'), JSON.stringify({language}));
+process.env.PI_CODING_AGENT_DIR = dir;
+test.after(() => {
+  if (originalDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = originalDir;
+  rmSync(dir, { recursive:true, force:true });
+});
+configure('zh');
 const { extensions, errors } = await loadExtensions([join(cwd, 'index.ts'), join(cwd, 'test/fixture.ts')], cwd);
 assert.deepEqual(errors, []);
 const ext = extensions[0], lib = globalThis.__renderTests;
@@ -51,6 +63,56 @@ const click = async (component, lines, keyword, opts={}) => {
   assert.ok(res?.handled, `${keyword} hit failed (${x},${y})`); await tick();
 };
 
+test('locale detection, fallback, explicit overrides and bilingual docs', () => {
+  for (const locale of ['zh','zh-CN','zh-Hant-TW','ZH_HK']) assert.equal(messages('auto',locale).copy,'复制');
+  for (const locale of ['en-US','ja-JP','de','']) assert.equal(messages(undefined,locale).copy,'Copy');
+  assert.equal(messages('en','zh-CN').copy,'Copy');
+  assert.equal(messages('zh','en-US').copy,'复制');
+  assert.equal(messages('invalid','fr').copy,'Copy');
+  assert.equal(settings(cwd).ui.language, Intl.DateTimeFormat().resolvedOptions().locale.startsWith('zh')?'zh':'en');
+  const docs = ['README.md','README.zh-CN.md'].map(name=>readFileSync(join(cwd,name),'utf8'));
+  assert.match(docs[0],/English \| \[简体中文\]\(README.zh-CN.md\)/);
+  assert.match(docs[1],/\[English\]\(README.md\) \| 简体中文/);
+  const [en,zh] = docs.map(doc=>JSON.parse(doc.match(/```json\s+([\s\S]*?)```/)[1]));
+  assert.equal(en.language,'auto'); assert.deepEqual(en,zh);
+});
+test('English override: command, cards, file actions, image history and attachment controls',async()=>{
+  configure('en');
+  const h=mock(), clip=tui.getNativeClipboard(), saved=clip?.getImage;
+  try {
+    const loaded=await loadExtensions([join(cwd,'index.ts')],cwd);
+    assert.deepEqual(loaded.errors,[]);
+    assert.match(loaded.extensions[0].commands.get('render').description,/Code, paths and images/);
+    const command=args=>ext.commands.get('render').handler(args,h.ctx);
+    await h.event('session_start');
+    await command('status'); assert.match(h.notices.at(-1)[0],/Fullscreen · Fold after 24 lines/);
+    await command(''); assert.match(h.selection.items.join(' '),/Code blocks.*File paths.*Paste image/);
+    const m=md('```ts\nconst text = "中文";\n```');
+    const rows=m.render(80); assert.match(rows.map(plain).join(''),/1 line.*\[Copy\].*\[Raw\].*中文/);
+    await click(m,rows,'[Raw]'); assert.match(m.render(80).map(plain).join(''),/\[Card\]/);
+    await command('open ./中文.ts'); assert.match(h.selection.title,/中文.ts$/);
+    assert.match(h.selection.items.join(' '),/Copy path.*Open in Rider/);
+    const image={type:'image',mimeType:'image/png',data:png.toString('base64')};
+    h.ctx.sessionManager={getEntry:()=>({type:'message',message:{role:'user',content:[image]}})};
+    const old=new api.UserMessageComponent('中文',api.getMarkdownTheme(),1,[],'stored');
+    assert.match(old.render(70).map(plain).join(''),/中文.*Sent image 1\/1 · 19×13.*\[Preview\]/);
+    if(clip){
+      clip.getImage=async()=>png;
+      await command('paste');
+      assert.match(h.widget.render(80).map(plain).join(''),/Attachments.*Clear.*Screenshot.*Preview.*Remove/);
+      let prompt; h.focus.getText=()=>''; h.focus.onSubmit=value=>{prompt=value;};
+      h.listener('\r'); assert.equal(prompt,'Please see the attached image(s).');
+      h.ctx.model.input=['text']; await h.event('input',{source:'interactive',text:'test'});
+      assert.match(h.notices.at(-1)[0],/model that accepts images/);
+    }
+    await assert.rejects(lib.attachment(Buffer.from('<svg/>'),settings(dir).ui),/Unsupported image format/);
+    configure('zh'); await h.event('session_start');
+    await command('status'); assert.match(h.notices.at(-1)[0],/全屏 · 24 行折叠/);
+  } finally {
+    if(clip) clip.getImage=saved;
+    await h.event('session_shutdown'); configure('zh');
+  }
+});
 test('Windows, relative, URI, spaces, Chinese, location, unsafe inputs', () => {
   for (const text of ['src/示例.ts:42:8','./src/示例.ts#L42C8','./src/示例.ts(42,8)']) {
     const target = parseTarget(text,cwd);
@@ -220,8 +282,8 @@ test('Windows clipboard BMP: pixel orientation, colors, opacity and dimension gu
   const pixels=await sharp(Buffer.from(item.data,'base64')).ensureAlpha().raw().toBuffer();
   assert.deepEqual([...pixels],[255,0,0,255, 0,0,255,255]);
   const huge=windowsBmp();huge.writeInt32LE(-40_000_000,22);
-  await assert.rejects(lib.attachment(huge),/3600/);
-  await assert.rejects(lib.attachment(windowsBmp().subarray(0,60)),/图片头/);
+  await assert.rejects(lib.attachment(huge,messages('zh')),/3600/);
+  await assert.rejects(lib.attachment(windowsBmp().subarray(0,60),messages('zh')),/图片头/);
 });
 test('overlay commits Sixel outside transcript, B toggles blocks, Esc closes', async()=>{
   const h=mock();

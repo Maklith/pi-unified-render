@@ -4,12 +4,14 @@ import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { messages } from './i18n.ts';
 import { openByExtension, revealEditorWindow, windowsOpen } from './windows.ts';
 
 export type Target = { file: string; line?: number; col?: number };
 export type Editor = 'rider' | 'code' | 'system' | 'reveal';
 export type Settings = {
   agentDir: string;
+  ui: ReturnType<typeof messages>;
   fold: number; lineNumbers: boolean; preview: 'auto' | 'sixel' | 'blocks';
   editors: Partial<Record<'code' | 'rider', string>>; associations: Record<string, Editor>;
 };
@@ -18,6 +20,7 @@ export function settings(dir: string): Settings {
   const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
   return {
     agentDir: dir,
+    ui: messages(raw.language),
     fold: Number.isInteger(raw.fold) && raw.fold >= 2 ? raw.fold : 24,
     lineNumbers: raw.lineNumbers !== false,
     preview: ['sixel', 'blocks'].includes(raw.preview) ? raw.preview : 'auto',
@@ -127,7 +130,7 @@ export function editorArgs(kind: 'code' | 'rider', t: Target) {
   if (kind === 'code') return ['--goto', `${t.file}:${t.line}:${t.col || 1}`];
   return ['--line', String(t.line), ...(t.col ? ['--column', String(t.col)] : []), t.file];
 }
-function launch(program: string, args: string[], checkEditor = false) {
+function launch(ui: Settings['ui'], program: string, args: string[], checkEditor = false) {
   return new Promise<void>((resolve, reject) => {
     const env = { ...process.env };
     if (checkEditor) { delete env.ELECTRON_RUN_AS_NODE; delete env.VSCODE_CLI; }
@@ -142,27 +145,28 @@ function launch(program: string, args: string[], checkEditor = false) {
       proc.once('exit', code => {
         clearTimeout(timer);
         if (code === 0) resolve();
-        else reject(Error(`${path.basename(program)} 启动失败 (${code})`));
+        else reject(Error(ui.launchFailed(path.basename(program), code)));
       });
     });
   });
 }
 export async function openTarget(t: Target, cfg: Settings, override?: Editor | 'choose') {
+  const { ui } = cfg;
   const file = await realpath(t.file);
-  if (/^[\\/]{2}/.test(file)) throw new Error('不支持网络路径');
+  if (/^[\\/]{2}/.test(file)) throw new Error(ui.networkPath);
   const info = await stat(file);
   const win = process.platform === 'win32';
   const system = process.env.SystemRoot || 'C:\\Windows';
   const explorer = path.join(system, 'explorer.exe');
-  const reveal = () => win ? launch(explorer, ['/select,', file]) : launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [path.dirname(file)]);
+  const reveal = () => win ? launch(ui, explorer, ['/select,', file]) : launch(ui, process.platform === 'darwin' ? 'open' : 'xdg-open', [path.dirname(file)]);
   if (info.isDirectory() && override === 'reveal') return reveal();
-  if (info.isDirectory() && override !== 'code' && override !== 'rider') return launch(win ? explorer : process.platform === 'darwin' ? 'open' : 'xdg-open', [file]);
+  if (info.isDirectory() && override !== 'code' && override !== 'rider') return launch(ui, win ? explorer : process.platform === 'darwin' ? 'open' : 'xdg-open', [file]);
   if (!info.isDirectory() && (!info.isFile() || unsafe.test(file))) return reveal();
   const kind = override ?? editorFor(file, cfg);
   const inEditor = async (editor: 'code' | 'rider') => {
     const exe = executable(editor, cfg);
-    if (!exe) throw new Error(`未找到 ${editor}，请在 pi-unified-render.json 配置 editors`);
-    await launch(exe, editorArgs(editor, { ...t, file }), true);
+    if (!exe) throw new Error(ui.missingEditor(editor));
+    await launch(ui, exe, editorArgs(editor, { ...t, file }), true);
     if (win && info.isFile()) await revealEditorWindow(exe, file);
   };
   const afterChoice = async (editor: 'code' | 'rider') => {
@@ -178,13 +182,13 @@ export async function openTarget(t: Target, cfg: Settings, override?: Editor | '
     // navigation for line references and avoid executing scripts via the shell.
     const fallback = (t.line || script.test(file) || !path.extname(file))
       ? (kind === 'rider' ? 'rider' : 'code') : undefined;
-    return openByExtension(file, cfg.agentDir, override === 'choose', { launch: inEditor, afterChoice, fallback });
+    return openByExtension(file, cfg.agentDir, override === 'choose', { launch: inEditor, afterChoice, fallback }, windowsOpen, ui);
   }
   if (kind === 'code' || kind === 'rider') {
     await inEditor(kind);
     return 'opened' as const;
   }
   if (kind !== 'system' || !(picture(file) || document.test(file))) return reveal();
-  return win ? windowsOpen(file, 'default')
-    : launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [file]);
+  return win ? windowsOpen(file, 'default', ui)
+    : launch(ui, process.platform === 'darwin' ? 'open' : 'xdg-open', [file]);
 }

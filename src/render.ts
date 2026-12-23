@@ -50,12 +50,13 @@ export function buttons(hits: Hit[], y: number, w: number, title: string, action
 const safe = (s: string) => plain(s).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 export type Card = { source: string; lang: string; expanded: boolean; raw: boolean; change: () => void; hits: Hit[] };
 export function cardActions(card: Card, view: View): Action[] {
+  const { ui } = view.cfg;
   const actions: Action[] = [
-    { label: '复制', run: () => view.copy(card.source) },
-    { label: card.raw ? '卡片' : '原文', run: () => { card.raw = !card.raw; card.change(); } },
+    { label: ui.copy, run: () => view.copy(card.source) },
+    { label: card.raw ? ui.card : ui.raw, run: () => { card.raw = !card.raw; card.change(); } },
   ];
   if (!card.raw && card.source.split('\n').length > view.cfg.fold) {
-    actions.push({ label: card.expanded ? '收起' : '展开', run: () => { card.expanded = !card.expanded; card.change(); } });
+    actions.push({ label: card.expanded ? ui.collapse : ui.expand, run: () => { card.expanded = !card.expanded; card.change(); } });
   }
   return actions;
 }
@@ -91,7 +92,7 @@ export function renderCard(card: Card, w: number, view: View) {
   const lang = safe(card.lang).trim().split(/\s+/)[0] || 'text';
   const dim = (s: string) => theme.fg('dim', s);
   card.hits = [];
-  const lines = [buttons(card.hits, 0, w, dim('╭─ ') + theme.fg('accent', lang) + dim(` · ${rows.length} 行`), cardActions(card, view), theme)];
+  const lines = [buttons(card.hits, 0, w, dim('╭─ ') + theme.fg('accent', lang) + dim(` · ${cfg.ui.lines(rows.length)}`), cardActions(card, view), theme)];
   if (card.raw) {
     for (const row of ['```' + safe(card.lang), ...rows, '```']) lines.push(...wrap(row, w));
     return lines;
@@ -115,7 +116,7 @@ export function renderCard(card: Card, w: number, view: View) {
       lines.push(prefix + clip(chunk, inner, ''));
     });
   }
-  if (fold) lines.push(dim(clip(`│ … 另有 ${rows.length - shown.length} 行`, w)));
+  if (fold) lines.push(dim(clip(`│ … ${cfg.ui.remaining(rows.length - shown.length)}`, w)));
   lines.push(dim('╰' + '─'.repeat(Math.max(0, w - 1))));
   return lines;
 }
@@ -204,9 +205,10 @@ function sentPanel(images: SentImage[], view: View) {
   const rows = images.map(({ data, mimeType }, i) => {
     // Bound header reads even on long histories. Decode pixels only on click.
     const size = getImageDimensions(data.slice(0, mimeType === 'image/jpeg' ? 65536 : 128), mimeType);
-    const name = `图片 ${i+1}/${images.length}`;
-    const title = ` 已发送${name}` + (size ? ` · ${size.widthPx}×${size.heightPx}` : '');
-    return { title, action: { label: '预览', run: () => view.image(name, data) } };
+    const { ui } = view.cfg;
+    const number = `${i+1}/${images.length}`;
+    const title = ` ${ui.sent} ${number}` + (size ? ` · ${size.widthPx}×${size.heightPx}` : '');
+    return { title, action: { label: ui.preview, run: () => view.image(`${ui.image} ${number}`, data) } };
   });
   const hits: Hit[] = [];
   return {
@@ -236,6 +238,7 @@ export function renderer(pi: ExtensionAPI) {
     return text;
   }, { messageTypes: ['assistant'] });
   return (view: View) => {
+    const { ui } = view.cfg;
     const restore: (() => void)[] = [];
     let enabled = true, counter = 0;
     const prefix = `\x1b]777;pur-${randomBytes(6).toString('hex')};`;
@@ -273,7 +276,7 @@ export function renderer(pi: ExtensionAPI) {
       });
     }
     const md = Markdown.prototype as any;
-    if (typeof md.renderToken !== 'function' || typeof md.renderInlineTokens !== 'function') throw Error('Pi Markdown API 不兼容');
+    if (typeof md.renderToken !== 'function' || typeof md.renderInlineTokens !== 'function') throw Error(ui.markdownError);
     patch(md, 'renderToken', function(original, token, w, next, style) {
       if (!rendering?.assistant || token.type !== 'code' || w < 4) return original.call(this, token, w, next, style);
       const s = rendering;
@@ -313,7 +316,7 @@ export function renderer(pi: ExtensionAPI) {
         if (t.href && !/^file:/i.test(raw)) try { raw = decodeURIComponent(raw); } catch { return t; }
         const target = parseTarget(raw, view.cwd);
         if (!target) return { type: 'text', raw: t.raw, text: t.text || raw };
-        const label = t.type === 'image' ? `图片 · ${path.basename(target.file)} [预览]` : (t.text || raw);
+        const label = t.type === 'image' ? `${ui.image} · ${path.basename(target.file)} [${ui.preview}]` : (t.text || raw);
         return { type: 'text', raw: t.raw, text: hyperlink(view.theme.fg('accent', safe(label)), href(target)) };
       });
       return original.call(this, mapped, ...args);
@@ -356,7 +359,7 @@ export function renderer(pi: ExtensionAPI) {
         let node = this.chatContainer.children.at(-1);
         if (this.chatContainer.children.length === before || !(node instanceof UserMessageComponent)) {
           // Pi creates no text component for an image-only input.
-          node = new UserMessageComponent('附图');
+          node = new UserMessageComponent(ui.attached);
           this.chatContainer.addChild(node);
         }
         sent.set(node, sentPanel(images, view));
@@ -434,15 +437,15 @@ export function renderer(pi: ExtensionAPI) {
           const title = view.theme.fg('dim', '  ' + safe(path.basename(file.file)));
           const preview = picture(file.file);
           const actions = [
-            { label: preview ? '预览' : '打开', run: () => preview && images.length ? view.image(path.basename(file.file), images[0].data, file.file) : view.file(file) },
-            { label: '更多', run: () => view.file(file, true) },
+            { label: preview ? ui.preview : ui.open, run: () => preview && images.length ? view.image(path.basename(file.file), images[0].data, file.file) : view.file(file) },
+            { label: ui.more, run: () => view.file(file, true) },
           ];
           remember(view.recent, href(file), file);
           if (!hits.some(h => h.label === file.file) || preview) result.push(buttons(hits, result.length, w, title, actions, view.theme));
         }
         for (const image of images.slice(file && picture(file.file) && base.length ? 1 : 0)) {
           const name = image.mimeType ?? 'image';
-          result.push(buttons(hits, result.length, w, view.theme.fg('dim', `  ${safe(name)}`), [{ label: '预览', run: () => view.image(name, image.data) }], view.theme));
+          result.push(buttons(hits, result.length, w, view.theme.fg('dim', `  ${safe(name)}`), [{ label: ui.preview, run: () => view.image(name, image.data) }], view.theme));
         }
         if (hits.length) bindToolMouse(this);
         // A zero-width OSC8 terminator makes the row an interactive link row

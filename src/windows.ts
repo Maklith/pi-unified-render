@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { systemMessages } from './i18n.ts';
 
 const execute = promisify(execFile);
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -75,15 +76,15 @@ else { 'HRESULT 0x{0:X8}' -f $hr }
 `;
 type KnownEditor = 'code' | 'rider';
 export type OpenResult = 'chosen' | `chosen:${KnownEditor}` | 'opened' | 'cancelled';
-export async function windowsOpen(file: string, mode: 'choose' | 'default'): Promise<OpenResult> {
+export async function windowsOpen(file: string, mode: 'choose' | 'default', ui = systemMessages): Promise<OpenResult> {
   // STARTF_USESHOWWINDOW/SW_HIDE can propagate to the application the
   // picker starts. The bridge itself must not request a hidden launch.
   const { stdout } = await execute(powershell, [...psArgs, script], {
     windowsHide: false, shell: false, env: { ...process.env, PI_RENDER_OPEN_PATH: file, PI_RENDER_OPEN_MODE: mode },
-  }).catch((err: NodeJS.ErrnoException) => { throw Error(`无法启动 Windows 打开方式 (${err.code ?? 'PowerShell'})，请用 Alt+单击选择编辑器`); });
+  }).catch((err: NodeJS.ErrnoException) => { throw Error(ui.pickerFailed(err.code ?? 'PowerShell')); });
   const result = stdout.trim();
   if (result === 'chosen' || result === 'chosen:code' || result === 'chosen:rider' || result === 'opened' || result === 'cancelled') return result;
-  throw Error(`Windows 未能打开 ${path.basename(file)}：${result || '无返回值'}`);
+  throw Error(ui.openFailed(path.basename(file), result));
 }
 
 // A running single-instance editor can accept a file but keep its window
@@ -146,11 +147,11 @@ const pending = new Set<string>();
 // Append so concurrent Pi sessions cannot lose each other's choices.
 export async function openByExtension(file: string, agentDir: string, forcePicker: boolean,
     editor: { launch: (kind: KnownEditor) => Promise<void>; afterChoice?: (kind: KnownEditor) => Promise<void>; fallback?: KnownEditor } | undefined,
-    open = windowsOpen): Promise<OpenResult> {
+    open = windowsOpen, ui = systemMessages): Promise<OpenResult> {
   const ext = path.extname(file).toLowerCase();
   const key = ext || '<no-extension>';
   const history = path.join(agentDir, 'pi-unified-render.opened');
-  if (pending.has(key)) throw Error('该类型的文件正在打开，请先完成 Windows 选择');
+  if (pending.has(key)) throw Error(ui.pickerBusy);
   pending.add(key);
   try {
     const data = await readFile(history, 'utf8').catch((err: NodeJS.ErrnoException) => {
@@ -165,7 +166,7 @@ export async function openByExtension(file: string, agentDir: string, forcePicke
       try { await editor.launch(kind); return 'opened'; }
       catch { choose = true; } // Missing/failed editor: let Windows offer alternatives.
     }
-    const result = await open(file, choose ? 'choose' : 'default');
+    const result = await open(file, choose ? 'choose' : 'default', ui);
     if (result === 'chosen:code' || result === 'chosen:rider') {
       await editor?.afterChoice?.(result === 'chosen:code' ? 'code' : 'rider');
     }
