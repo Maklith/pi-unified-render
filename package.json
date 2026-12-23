@@ -13,6 +13,6 @@
   "engines": { "node": ">=22.19.0" },
   "pi": { "extensions": ["./index.ts"] },
   "scripts": { "test": "node --test test/*.test.mjs" },
-  "dependencies": { "sharp": "0.34.5" },
+  "dependencies": { "sharp": "0.35.5" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" }
 }
